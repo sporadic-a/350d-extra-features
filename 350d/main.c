@@ -12,6 +12,9 @@
 
 #include "headers.h"
 #include "user_settings.txt"
+#ifdef POSITION_AUTOISO
+#include "autoiso.h"
+#endif
 
 typedef struct {
 	int AEMode;					// 0x00
@@ -153,7 +156,8 @@ void WriteSettings(){}
 void ReadSettings(){
 	int settings = FIO_OpenFile("A:/config/settings", O_RDONLY, 644);
 	if(settings != -1) {
-		itmp = FIO_ReadFile(settings, (char *)buff2, sizeof(int)*5);
+		buff2[5] = 0;									// not in older settings files
+		itmp = FIO_ReadFile(settings, (char *)buff2, sizeof(int)*6);
 		#ifdef POSITION_AFPOINTS_1
 		AfPointSet1 = buff2[0];
 		#endif
@@ -167,12 +171,19 @@ void ReadSettings(){
 		TLapseInterval = buff2[3];
 		TLapseFrames = buff2[4];
 		#endif
+		#ifdef POSITION_AUTOISO
+		autoiso_set_max(buff2[5]);
+		#endif
 		FIO_CloseFile(settings);
 	}
 }
 
 void WriteSettings(){
 	int settings = FIO_OpenFile("A:/config/settings", O_CREAT|O_WRONLY , 644);
+	if(settings == -1) {								// no config folder on the card yet?
+		FIO_CreateDirectory("A:/config");
+		settings = FIO_OpenFile("A:/config/settings", O_CREAT|O_WRONLY , 644);
+	}
 	if(settings != -1) {
 		#ifdef POSITION_AFPOINTS_1
 		buff2[0]= AfPointSet1;
@@ -187,7 +198,12 @@ void WriteSettings(){
 		buff2[3] = TLapseInterval;
 		buff2[4] = TLapseFrames;
 		#endif
-		FIO_WriteFile(settings, (char*)buff2, sizeof(int)*5);
+		#ifdef POSITION_AUTOISO
+		buff2[5] = autoiso_max;
+		#else
+		buff2[5] = 0;
+		#endif
+		FIO_WriteFile(settings, (char*)buff2, sizeof(int)*6);
 		FIO_CloseFile(settings);
 	}
 }
@@ -1441,6 +1457,16 @@ const char* my_GetDynamicString() {
 			else
 				return "Ein";
 #endif
+#ifdef POSITION_AUTOISO
+		case POSITION_AUTOISO-1:
+			switch (autoiso_max) {
+				case 0x58: return "Max 400";
+				case 0x60: return "Max 800";
+				case 0x68: return "Max 1600";
+				case 0x6f: return "Max 3200";
+				default: return "Aus";
+			}
+#endif
 #ifdef POSITION_SAFESHIFT
 		case POSITION_SAFESHIFT-1:
 			if (cameraMode.CfSafetyShift) 
@@ -1580,6 +1606,9 @@ const char* my_GetCurSetString() {
 	switch (fn) {
 #ifdef POSITION_ISO
 		case POSITION_ISO-1: return "ISO-Wert";
+#endif
+#ifdef POSITION_AUTOISO
+		case POSITION_AUTOISO-1: return "Auto-ISO";
 #endif
 #ifdef POSITION_WB
 		case POSITION_WB-1: return "Weissabgleich";
@@ -1762,6 +1791,16 @@ const char* my_GetDynamicString() {
 			else
 				return "Off";
 #endif
+#ifdef POSITION_AUTOISO
+		case POSITION_AUTOISO-1:
+			switch (autoiso_max) {
+				case 0x58: return "Max 400";
+				case 0x60: return "Max 800";
+				case 0x68: return "Max 1600";
+				case 0x6f: return "Max 3200";
+				default: return "Off";
+			}
+#endif
 #ifdef POSITION_SAFESHIFT
 		case POSITION_SAFESHIFT-1:
 			if (cameraMode.CfSafetyShift) 
@@ -1898,6 +1937,9 @@ const char* my_GetCurSetString() {
 	switch (fn) {
 #ifdef POSITION_ISO
 		case POSITION_ISO-1: return QUOTE(POSITION_ISO)":ISO";
+#endif
+#ifdef POSITION_AUTOISO
+		case POSITION_AUTOISO-1: return QUOTE(POSITION_AUTOISO)":Auto ISO";
 #endif
 #ifdef POSITION_WB
 		case POSITION_WB-1: return QUOTE(POSITION_WB)":WB";
@@ -2412,6 +2454,16 @@ void MyTask() {
 							SwitchIso(pMessage[1]);
 							break;
 #endif
+#ifdef POSITION_AUTOISO
+						// highest ISO for auto ISO, or off
+						case POSITION_AUTOISO-1:
+							if (pMessage[1] == BUTTON_LEFT || pMessage[1] == BUTTON_RIGHT) {
+								autoiso_step(pMessage[1] == BUTTON_RIGHT);
+								WriteSettings();
+							}
+							SendToIntercom(0xd,1,cameraMode.Aeb);
+							break;
+#endif
 #ifdef POSITION_WB
 						case POSITION_WB-1:
 							SendToIntercom(5,1,CfnVal(pMessage[1],cameraMode.WB,8,0));
@@ -2665,6 +2717,9 @@ void TestTask()
 
 void CreateMyTask() {
 	hMyTaskMessQue = (int*)CreateMessageQueue("MyTaskMessQue", 0x40);
+#ifdef POSITION_AUTOISO
+	autoiso_init();										// before MyTask reads the settings
+#endif
 	CreateTask("MyTask", 0x19, 0x2000, MyTask, 0);
 #ifdef POSITION_TEST
 	CreateTask("TestTask", 0x19, 0x1000, TestTask, 0);
@@ -2680,6 +2735,10 @@ void SendMyMessage(int param0, int param1) {
 }
 
 void my_IntercomHandler(int r0, char* ptr) {
+#ifdef POSITION_AUTOISO
+	if (autoiso_on_message(ptr))						// an answer to auto ISO, not for Canon's handler
+		return;
+#endif
     switch (ptr[1]) {
 		case BUTTON_UP:
 		case BUTTON_DOWN:

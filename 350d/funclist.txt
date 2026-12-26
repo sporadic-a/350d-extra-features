@@ -356,6 +356,7 @@ DEF(FIO_ReadFile, 0xFF9BD9D8)
 DEF(FIO_SeekFile, 0xFF9BD9E4)
 DEF(FIO_WriteFile, 0xFF9BD9F0)
 DEF(FIO_CloseFile, 0xFF9BD9FC)
+DEF(FIO_CreateDirectory, 0xFF9BDC00)	// (path): 0 = OK
 
 DEF(ioGlobalStdSet, 0xFFA4A600)
 DEF(ioGlobalStdGet, 0xFFA4A618)
@@ -377,6 +378,7 @@ DEF(InitIntercomData, 0xFFA0F6D4)
 DEF(CreateIntercomSem, 0xFF980730)
 DEF(InitializeIntercom, 0xFF9804C0)
 DEF(SendToIntercom, 0xFF9804EC)
+DEF(SendToIntercomBuf, 0xFF9805D8)		// (id, len, buf): sends up to 32 bytes from buf
 
 DEF(GUIInit, 0xFF835248)
 DEF(IDLEHandler, 0xFF834AFC)

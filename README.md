@@ -4,7 +4,7 @@ The EOS 350D (Digital Rebel XT, Kiss Digital N) is an ancient Canon DSLR,
 released in 2005. It is over 20 years old.
 
 This firmware add-on has features that Canon left out of the 350D (ISO 3200,
-spot metering, longer bracketing, a timelapse, presets). It runs alongside
+spot metering, auto ISO, longer bracketing, a timelapse, presets). It runs alongside
 Canon's firmware - not replacing it.
 
 This github repository is an archive of firmware tweaks from an old forum thread, [350d boot from cf card](https://chdk.setepontos.com/d/4202-350d-boot-from-cf-card), developed by CHDK forum users circa 2009-2014.
@@ -120,12 +120,28 @@ start.
 
 ## Build Chain
 
-You need an `arm-elf` cross-compiler, GCC 3.4.6 with binutils. In
-the forums thread this toolchain was distributed as a Windows package,
-`gcc346.zip`, with each release unpacked into its `myproject/` folder.
-That package hasn't survived.
+A build from a current toolchain (GCC 15.2) has been run on one camera. The
+`350d` Makefile uses the GNU Arm Embedded toolchain (`arm-none-eabi`), and
+builds cleanly with GCC 13.2. On Debian or Ubuntu:
 
-Builds from other toolchains haven't been tested.
+```sh
+sudo apt install --no-install-recommends gcc-arm-none-eabi make
+```
+
+No C library is needed: the code calls the camera firmware's own
+routines.
+
+The forum releases were built with an `arm-elf` cross-compiler, GCC 3.4.6
+with binutils. In the forum thread it was distributed as a Windows
+package, `gcc346.zip`, with each release unpacked into its `myproject/`
+folder. That package hasn't survived; with a copy of it,
+`make CROSS=arm-elf-` builds with it.
+
+The two toolchains generate different code for calls into the firmware.
+GCC 3.4.6 builds call addresses like `0xFF810000` with a direct `BL`,
+which reaches them by wrapping around the 32-bit address space. Current
+binutils doesn't wrap, so it routes each call through a two-word stub
+that jumps to the same address, adding about 2.5 KB.
 
 ## `350d`:
 
@@ -148,10 +164,56 @@ LEFT/RIGHT changes it. In the latest version they include:
 - Set 3 picture parameters, image quality, B/W, and long-exposure noise
   reduction
 - named presets stored on the card, and the shutter release count
+- auto ISO in Av, Tv, P and A-DEP while the shutter is half-pressed
+  (see [auto ISO](#auto-iso))
 - shortcuts from Canon's own menus (see `instructions and shortcuts.txt`)
 
 You choose the features, menu order, language and shortcut signal at
 build time in `user_settings.txt`.
+
+### auto ISO
+
+While you hold the shutter button half-pressed, the camera uses the lowest
+ISO that is enough, from 100 up to a maximum you choose:
+
+| Mode | What it aims for |
+|---|---|
+| Av, P, A-DEP | a shutter speed of 1/(1.6 × focal length) or faster |
+| Tv | the lens can open far enough for your shutter speed |
+| M and the basic modes | not used |
+
+To switch it on, go to `2:Auto ISO` on the INFO screen and choose Max 400,
+800, 1600 or 3200 with LEFT/RIGHT. It's off at first, and the choice is kept
+on the card.
+
+- It's worked out about four times a second, so it follows the light, the
+  zoom, your settings and exposure compensation. After you release the
+  button, your own ISO comes back.
+- The camera's ISO display keeps showing your own ISO. The photo's EXIF has
+  the one that was used.
+- In One Shot AF with evaluative metering, the camera locks the brightness
+  during the half-press. Use AI Servo if the ISO should follow the light.
+- AE lock (`*`) keeps the ISO as it is. Hold `*` for about 0.3 s, because a
+  shorter tap can be missed.
+- A-DEP often closes the aperture a lot, so indoors it soon reaches your
+  maximum.
+
+**How it works.** The exposure is worked out by the camera's second processor
+(the MPU), and the main processor isn't told the live values. The MPU's
+firmware has a debug monitor that can read and write its memory. `autoiso.c`
+opens it for less than 0.1 s at a time, reads the metered brightness,
+aperture, shutter speed and focal length, and sets the ISO there. Focusing
+and metering pause during each of these visits. The comment at the top of
+`autoiso.c` has the details, including how it leaves the monitor without the
+camera reloading its old settings.
+
+**Tested** on one camera with one f/2.8 lens at 55 mm, in all the modes above.
+Not tested: lenses whose widest aperture changes with the zoom, and flash.
+Because it writes to the MPU's memory while it runs, the warning at the top of
+this page applies here in particular.
+
+More details, the host test and the camera test are in
+[tools/autoiso/README.md](tools/autoiso/README.md).
 
 ### building
 
@@ -167,9 +229,14 @@ build time in `user_settings.txt`.
      their confirmation signal, and `USEPLAYFORSET`, which starts the
      timelapse and AF point sets with PLAY instead of SET (SET does
      nothing when custom function 1 is set to 0; see post #254).
-2. Put `arm-elf-gcc` on your `PATH` and run `make`, which should produce
-   `AUTOEXEC.BIN`. On Windows, `build.bat` expects the folder to sit at
-   `gcc346\myproject\<name>`.
+2. Install the toolchain (see [Build Chain](#build-chain)) and run `make`
+   to produce `AUTOEXEC.BIN`. It stops with an error, and deletes the
+   file, if the binary is over the size limit below.
+3. To keep a build, run `make release`. It copies `AUTOEXEC.BIN` into a
+   new folder, `releases/<date>-<commit>/`, with `-dirty` added to the
+   commit if there are uncommitted changes. If that folder already
+   exists, it stops rather than overwrite it; commit, or wait a day, to
+   release again.
 
 `link.script` places the code at `0x7F0000`. `init.c` then copies 8000
 words (32,000 bytes) from the load address to that location. A build
@@ -188,6 +255,9 @@ very likely built from it. Without the original GCC 3.4.6 toolchain the
 two can't be compared byte for byte, so rebuild from source if you need a
 binary that is known to match the code.
 
+Folders named `releases/<date>-<commit>/` are local builds from
+`make release`, not forum releases.
+
 ## `bootflag`:
 
 You run `bootflg2.fir` once from the camera's *Firmware update* menu. It
@@ -203,11 +273,18 @@ blue LEDs, to confirm that the camera booted from the card
 
 ### building
 
-`make all` should build `bootflg2.bin` and the LED test. `decrypt20D.exe`, a
-Windows tool, then turns `bootflg2.bin` into `bootflg2.fir`. On Windows,
-`ReadMe.txt` says to put the folder at `gcc346\myproject\bootflg2\` and
-run `build.bat`. The Makefiles and sources for the earlier `scanled` and
-`bootflag` versions are in their own commits, for example
+Use the committed `bootflg2.fir`; don't rebuild it. This is the program
+that writes to the camera's flash, and the committed file is the one
+people have run on their cameras. Building it with modern toolchains is
+untested.
+
+The source, `bootflg2.c`, is kept for reference. Its Makefile is the
+forum's original, written for the old `arm-elf` toolchain (GCC 3.4.6),
+and `decrypt20D.exe`, a Windows tool, turned `bootflg2.bin` into
+`bootflg2.fir`. On Windows, `ReadMe.txt` says to put the folder at
+`gcc346\myproject\bootflg2\` and run `build.bat`. The Makefiles and
+sources for the earlier `scanled` and `bootflag` versions are in their
+own commits, for example
 `git show maiohwmai/bootflag-toggle:bootflag/Makefile`.
 
 ## How the forum's history was captured into a Git repo
@@ -315,6 +392,7 @@ EOS 400D (Digital Rebel XTi), done by others on the same forum in 2008–2009:
 - **peabody:** analysis of the boot-flag tools, and bootflg2
 - **zestoi:** presets, and the ports of cyrustam's features
 - **gezus:** the 2014 builds
+- **Ivaylo Tsanov:** auto ISO
 - **Max** of max-fun.de: kept a copy of cyrustam's binary in his
   `chdkEOS350.zip` bundle
 - **Christian Ege:** a 2024
